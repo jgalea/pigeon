@@ -78,6 +78,17 @@ function contactBody(content: Record<string, unknown>): string | undefined {
   return undefined
 }
 
+interface StanzaNode {
+  tag: string
+  attrs: Record<string, string>
+}
+
+function statusAck({ attrs }: StanzaNode) {
+  const ack: Record<string, string> = { id: attrs.id, to: attrs.from, class: 'status' }
+  for (const k of ['type', 'participant', 'recipient']) if (attrs[k]) ack[k] = attrs[k]
+  return { tag: 'ack', attrs: ack }
+}
+
 export class SessionManager extends EventEmitter {
   private entries = new Map<string, Entry>()
 
@@ -147,6 +158,16 @@ export class SessionManager extends EventEmitter {
     entry.sock = sock
 
     sock.ev.on('creds.update', saveCreds)
+
+    // WhatsApp now delivers contacts' status updates to some accounts as a bare
+    // <status> stanza, which this Baileys build has no handler for. Left unacked,
+    // it holds back every message queued behind it, and the server drops the
+    // stream 50 minutes later and redelivers the same stanza on reconnect
+    // (WhiskeySockets/Baileys#2858). The plain ack WA Web sends releases it.
+    const ws = (sock as unknown as { ws?: EventEmitter }).ws
+    ws?.on('CB:status', (node: StanzaNode) => {
+      sock.sendNode(statusAck(node)).catch((e) => this.logger.warn({ e, id: node.attrs.id }, 'status ack failed'))
+    })
 
     // A pending pairing survives socket churn: re-request against the socket
     // that actually exists now, so the stored code is never stale.

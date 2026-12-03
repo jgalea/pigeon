@@ -14,6 +14,11 @@ function fakeSocket() {
   sock.sendMessage = async () => ({ key: { id: 'OUT1' } })
   sock.logout = async () => {}
   sock.end = () => {}
+  sock.ws = new EventEmitter()
+  sock.sentNodes = [] as unknown[]
+  sock.sendNode = async (node: unknown) => {
+    ;(sock.sentNodes as unknown[]).push(node)
+  }
   sock.fetchHistoryCalls = [] as unknown[]
   sock.fetchMessageHistory = async (count: number, key: unknown, ts: number) => {
     ;(sock.fetchHistoryCalls as unknown[]).push({ count, key, ts })
@@ -246,5 +251,21 @@ describe('SessionManager', () => {
     const { mgr } = newManager()
     await mgr.start('default')
     await expect(mgr.backfill('default', 'nobody@c.us', 30)).rejects.toThrow(/page back from/)
+  })
+
+  it('acks a bare <status> stanza so the server keeps delivering', async () => {
+    const { mgr, sock } = newManager()
+    await mgr.start('default')
+    ;(sock.ws as EventEmitter).emit('CB:status', {
+      tag: 'status',
+      attrs: { id: 'ST1', from: 'status@broadcast', type: 'media', participant: '123@lid' },
+    })
+    await new Promise((r) => setImmediate(r))
+    expect(sock.sentNodes).toEqual([
+      {
+        tag: 'ack',
+        attrs: { id: 'ST1', to: 'status@broadcast', class: 'status', type: 'media', participant: '123@lid' },
+      },
+    ])
   })
 })
