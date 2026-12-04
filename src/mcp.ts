@@ -111,7 +111,7 @@ export function buildServer(cfg: McpConfig, files: McpFiles = loadMcpFiles()): M
     ],
   })
 
-  const MESSAGE_TEXT = ['body', 'caption']
+  const MESSAGE_TEXT = ['body', 'caption', 'previousText']
   const GROUP_TEXT = ['name', 'description']
   const SCHEDULED_TEXT = ['text']
 

@@ -11,12 +11,16 @@ export class HistoryStore {
   private oldestStmt
   private chatsStmt
   private mediaPathStmt
+  private editStmt
+  private editRowsStmt
 
   constructor(db: DB) {
     this.ins = db.prepare(`INSERT INTO messages(session,chat_id,msg_id,from_me,timestamp,type,body,caption,media_path,raw)
       VALUES(@session,@chatId,@msgId,@fromMe,@timestamp,@type,@body,@caption,@mediaPath,@raw)
       ON CONFLICT(session,chat_id,msg_id) DO UPDATE SET
-        body=excluded.body, caption=excluded.caption, media_path=excluded.media_path, raw=excluded.raw, timestamp=excluded.timestamp`)
+        body=CASE WHEN messages.edited_at_ms IS NULL THEN excluded.body ELSE messages.body END,
+        caption=CASE WHEN messages.edited_at_ms IS NULL THEN excluded.caption ELSE messages.caption END,
+        media_path=excluded.media_path, raw=excluded.raw, timestamp=excluded.timestamp`)
     this.sel = db.prepare(`SELECT * FROM messages WHERE session=? AND chat_id=? ORDER BY timestamp DESC LIMIT ?`)
     this.selPage = db.prepare(
       `SELECT * FROM messages WHERE session=? AND chat_id=? ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
@@ -26,6 +30,13 @@ export class HistoryStore {
     this.oldestStmt = db.prepare(`SELECT * FROM messages WHERE session=? AND chat_id=? ORDER BY timestamp ASC LIMIT 1`)
     this.mediaPathStmt = db.prepare(
       `UPDATE messages SET media_path=? WHERE session=? AND chat_id=? AND msg_id=?`,
+    )
+    this.editStmt = db.prepare(
+      `UPDATE messages SET body=@body, caption=@caption, previous_text=@previous, edited_at_ms=@editedAtMs
+        WHERE session=@session AND chat_id=@chatId AND msg_id=@msgId`,
+    )
+    this.editRowsStmt = db.prepare(
+      `SELECT * FROM messages WHERE session=? AND (raw LIKE '%secretEncryptedMessage%' OR raw LIKE '%MESSAGE_EDIT%') ORDER BY timestamp ASC`,
     )
     this.chatsStmt = db.prepare(
       `SELECT chat_id, MAX(timestamp) AS ts, COUNT(*) AS n FROM messages WHERE session=? GROUP BY chat_id ORDER BY ts DESC LIMIT ?`,
@@ -46,6 +57,13 @@ export class HistoryStore {
       body: (r.body as string) ?? undefined,
       caption: (r.caption as string) ?? undefined,
       mediaPath: (r.media_path as string) ?? undefined,
+      ...(r.edited_at_ms != null
+        ? {
+            edited: true,
+            editedAt: Math.floor((r.edited_at_ms as number) / 1000),
+            previousText: (r.previous_text as string) ?? undefined,
+          }
+        : {}),
       raw: JSON.parse(r.raw as string),
     })
   }
@@ -67,6 +85,35 @@ export class HistoryStore {
 
   setMediaPath(session: string, chatId: string, msgId: string, path: string) {
     this.mediaPathStmt.run(path, session, chatId, msgId)
+  }
+
+  // Replace a stored message's body or caption with an edit. An edit no newer
+  // than the one already applied is ignored, so replaying edits is harmless.
+  applyEdit(
+    session: string,
+    chatId: string,
+    msgId: string,
+    edit: { text: string; field: 'body' | 'caption' },
+    editedAtMs: number,
+  ): 'applied' | 'stale' | 'missing' {
+    const row = this.one.get(session, chatId, msgId) as Record<string, unknown> | undefined
+    if (!row) return 'missing'
+    if (row.edited_at_ms != null && (row.edited_at_ms as number) >= editedAtMs) return 'stale'
+    this.editStmt.run({
+      session,
+      chatId,
+      msgId,
+      body: edit.field === 'body' ? edit.text : row.body,
+      caption: edit.field === 'caption' ? edit.text : row.caption,
+      previous: row[edit.field] ?? null,
+      editedAtMs,
+    })
+    return 'applied'
+  }
+
+  // Rows that may carry an edit, oldest first so later edits win on replay.
+  editCandidates(session: string): NormalizedMessage[] {
+    return (this.editRowsStmt.all(session) as Array<Record<string, unknown>>).map((r) => this.toMessage(r))
   }
 
   list(session: string, chatId: string, limit: number, opts: { includeSystem?: boolean } = {}): NormalizedMessage[] {
