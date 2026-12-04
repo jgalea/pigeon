@@ -14,6 +14,7 @@ import { hasMedia, type MediaService } from './mediaService.js'
 import type { Logger } from '../logger.js'
 import type { SessionStatus, NormalizedMessage } from './types.js'
 import { contentType, describeSystemEvent, SYSTEM_TYPE } from './systemEvents.js'
+import { applyEdit } from './messageEdits.js'
 
 export type AuthFactory = (auth: unknown, logger: Logger) => Promise<WASocket>
 
@@ -91,6 +92,7 @@ function statusAck({ attrs }: StanzaNode) {
 
 export class SessionManager extends EventEmitter {
   private entries = new Map<string, Entry>()
+  private editsRepaired = new Set<string>()
 
   constructor(
     private db: DB,
@@ -154,6 +156,12 @@ export class SessionManager extends EventEmitter {
 
     const { state, saveCreds } = await useSqliteAuthState(this.db, name)
     entry.saveCreds = saveCreds
+    // Read on every use: Baileys fills creds.me in place once pairing finishes.
+    const ownJids = () => {
+      const me = (state as { creds?: { me?: { id?: string; lid?: string } } }).creds?.me
+      return [me?.id ?? '', me?.lid ?? ''].filter(Boolean)
+    }
+    this.repairEdits(name, ownJids())
     const sock = await this.factory(state, this.logger)
     entry.sock = sock
 
@@ -209,10 +217,16 @@ export class SessionManager extends EventEmitter {
     })
 
     sock.ev.on('messages.upsert', (up: { messages: unknown[] }) => {
+      const saved: [NormalizedMessage, unknown][] = []
       for (const msg of up.messages) {
         const n = this.normalize(name, msg as Record<string, never>)
         if (!n) continue
         this.history.save(n)
+        saved.push([n, msg])
+      }
+      // After the whole batch, so an edit listed before its original still lands.
+      for (const [n, msg] of saved) {
+        this.resolveEdit(n, ownJids())
         this.fetchMedia(name, n, msg, sock)
         this.emit('message', n)
         this.emit('event', { session: name, event: 'message', payload: { ...(msg as object), chatId: n.chatId }, timestamp: Date.now() })
@@ -222,14 +236,16 @@ export class SessionManager extends EventEmitter {
     // Backlog from WhatsApp: the sync pushed at pairing, plus on-demand batches
     // returned by fetchMessageHistory(). Persist quietly; no per-message webhooks.
     sock.ev.on('messaging-history.set', (h: { messages?: unknown[]; syncType?: unknown }) => {
-      let saved = 0
+      const saved: NormalizedMessage[] = []
       for (const msg of h.messages ?? []) {
         const n = this.normalize(name, msg as Record<string, never>)
         if (!n) continue
         this.history.save(n)
-        saved++
+        saved.push(n)
       }
-      if (saved) this.emit('event', { session: name, event: 'history.set', payload: { saved, syncType: h.syncType }, timestamp: Date.now() })
+      // After the whole batch, so an edit listed before its original still lands.
+      for (const n of saved) this.resolveEdit(n, ownJids())
+      if (saved.length) this.emit('event', { session: name, event: 'history.set', payload: { saved: saved.length, syncType: h.syncType }, timestamp: Date.now() })
     })
 
     const relay = (event: string) => (payload: unknown) =>
@@ -241,6 +257,33 @@ export class SessionManager extends EventEmitter {
     sock.ev.on('presence.update', relay('presence.update'))
     sock.ev.on('group-participants.update', relay('group.participants'))
     sock.ev.on('groups.update', relay('group.update'))
+  }
+
+  // Apply an edit to its original and record on the edit row what happened.
+  // Never lets a bad edit stop the message being stored or relayed.
+  private resolveEdit(n: NormalizedMessage, ownJids: string[]) {
+    try {
+      const line = applyEdit(this.history, n, ownJids)
+      if (line !== undefined && line !== n.body) {
+        n.type = SYSTEM_TYPE
+        n.body = line
+        this.history.save(n)
+      }
+    } catch (e) {
+      this.logger.warn({ e, msgId: n.msgId }, 'applying edit failed')
+    }
+  }
+
+  // Edits stored before they were decrypted, or that arrived before their
+  // original, get another try once per process. Replays are no-ops.
+  private repairEdits(session: string, ownJids: string[]) {
+    if (this.editsRepaired.has(session)) return
+    this.editsRepaired.add(session)
+    try {
+      for (const m of this.history.editCandidates(session)) this.resolveEdit(m, ownJids)
+    } catch (e) {
+      this.logger.warn({ e, session }, 'edit repair failed')
+    }
   }
 
   // Pull media to disk as soon as the message lands. Off the critical path:

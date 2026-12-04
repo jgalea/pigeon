@@ -1,5 +1,6 @@
 import { WAMessageStubType } from '@whiskeysockets/baileys'
 import type { NormalizedMessage } from './types.js'
+import { secretLabel } from './messageEdits.js'
 
 // Baileys wraps group messages with key-distribution and context envelopes
 // before the real content, so "first key of message" is the wrong type for
@@ -162,6 +163,7 @@ export function describeSystemEvent(raw: unknown): string | undefined {
   const type = contentType(content)
   if (type === 'protocolMessage') return protocolLabel((content.protocolMessage ?? {}) as Record<string, unknown>)
   if (type === 'senderKeyDistributionMessage') return 'encryption keys shared'
+  if (type === 'secretEncryptedMessage') return secretLabel(content.secretEncryptedMessage as never)
   return undefined
 }
 
@@ -169,7 +171,17 @@ export function describeSystemEvent(raw: unknown): string | undefined {
 // existed read the same as new ones. Nothing is written back.
 export function presentMessage(m: NormalizedMessage): NormalizedMessage {
   const system = describeSystemEvent(m.raw)
-  if (system !== undefined) return { ...m, type: SYSTEM_TYPE, body: system }
+  if (system !== undefined) {
+    // An edit row's stored line says whether the edit was applied, which raw
+    // alone can't tell.
+    const content = (m.raw as Raw | undefined)?.message ?? {}
+    const type = contentType(content)
+    const isEdit =
+      type === 'secretEncryptedMessage' ||
+      (type === 'protocolMessage' && (content.protocolMessage as { type?: unknown } | undefined)?.type === 'MESSAGE_EDIT')
+    const keep = m.body && isEdit
+    return { ...m, type: SYSTEM_TYPE, body: keep ? m.body : system }
+  }
   const content = (m.raw as Raw | undefined)?.message
   if (!content || typeof content !== 'object') return m
   const type = contentType(content)

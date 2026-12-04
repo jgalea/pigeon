@@ -64,5 +64,8 @@ export function openDb(dataDir: string): DB {
     );
     CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_messages (status, send_at);
   `)
+  const cols = new Set((db.prepare('PRAGMA table_info(messages)').all() as { name: string }[]).map((c) => c.name))
+  if (!cols.has('edited_at_ms')) db.exec('ALTER TABLE messages ADD COLUMN edited_at_ms INTEGER')
+  if (!cols.has('previous_text')) db.exec('ALTER TABLE messages ADD COLUMN previous_text TEXT')
   return db
 }

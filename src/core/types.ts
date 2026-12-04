@@ -10,6 +10,11 @@ export interface NormalizedMessage {
   body?: string
   caption?: string
   mediaPath?: string
+  // Set once a later edit has replaced body (or caption); previousText is the
+  // text it replaced.
+  edited?: boolean
+  editedAt?: number
+  previousText?: string
   raw: unknown
 }
 
