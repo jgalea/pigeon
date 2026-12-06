@@ -14,10 +14,11 @@ export interface VideoInfo {
 export type VideoInspector = (video: Buffer) => Promise<VideoInfo>
 
 const THUMB_WIDTH = 192
+const SAFE_INPUT = ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm']
 
 async function frameAt(input: string, out: string, at: string): Promise<Buffer | undefined> {
   try {
-    await run('ffmpeg', ['-v', 'error', '-ss', at, '-i', input, '-y', '-vf', `scale=${THUMB_WIDTH}:-2`, '-vframes', '1', '-q:v', '6', out], {
+    await run('ffmpeg', ['-v', 'error', '-ss', at, ...SAFE_INPUT, '-i', input, '-y', '-vf', `scale=${THUMB_WIDTH}:-2`, '-vframes', '1', '-q:v', '6', out], {
       timeout: 20_000,
     })
     const buf = await readFile(out)
@@ -37,7 +38,7 @@ export const inspectVideo: VideoInspector = async (video) => {
     try {
       const { stdout } = await run(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', input],
+        ['-v', 'error', ...SAFE_INPUT, '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', input],
         { timeout: 10_000 },
       )
       const d = Math.round(parseFloat(stdout))
