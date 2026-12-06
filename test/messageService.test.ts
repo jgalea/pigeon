@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { MessageService } from '../src/core/messageService.js'
 
-function deps(status = 'WORKING') {
+function deps(status = 'WORKING', inspect?: never) {
   const sock = { sendMessage: vi.fn(async () => ({ key: { id: 'OUT1' } })), readMessages: vi.fn() }
   const sessions = { socket: () => sock, status: () => status, connectedAt: () => undefined } as never
   const media = { resolveOutgoing: async () => Buffer.from('x') } as never
@@ -11,7 +11,7 @@ function deps(status = 'WORKING') {
     hasInbound: () => true,
   } as never
   const guard = { check: () => ({ ok: true }), record: vi.fn() } as never
-  return { sock, svc: new MessageService(sessions, history, media, guard) }
+  return { sock, svc: new MessageService(sessions, history, media, guard, inspect) }
 }
 
 describe('MessageService', () => {
@@ -34,6 +34,29 @@ describe('MessageService', () => {
     expect(Buffer.isBuffer(arg.document)).toBe(true)
     expect(arg.fileName).toBe('r.pdf')
     expect(arg.mimetype).toBe('application/pdf')
+  })
+
+  it('sends video with a jpeg thumbnail, mimetype and duration', async () => {
+    const thumb = Buffer.from('jpg')
+    const { sock, svc } = deps('WORKING', (async () => ({ thumbnail: thumb, seconds: 3 })) as never)
+    await svc.send('default', { chatId: 'a@c.us', type: 'video', media: { data: 'B64' }, caption: 'c' })
+    const arg = sock.sendMessage.mock.calls[0][1] as Record<string, unknown>
+    expect(arg.jpegThumbnail).toBe(thumb)
+    expect(arg.seconds).toBe(3)
+    expect(arg.mimetype).toBe('video/mp4')
+    expect(arg.gifPlayback).toBe(false)
+    expect(arg.caption).toBe('c')
+  })
+
+  it('still sends video when thumbnail generation fails', async () => {
+    const { sock, svc } = deps('WORKING', (async () => {
+      throw new Error('no ffmpeg')
+    }) as never)
+    const r = await svc.send('default', { chatId: 'a@c.us', type: 'video', media: { data: 'B64' } })
+    const arg = sock.sendMessage.mock.calls[0][1] as Record<string, unknown>
+    expect(Buffer.isBuffer(arg.video)).toBe(true)
+    expect('jpegThumbnail' in arg).toBe(false)
+    expect(r.id).toBe('OUT1')
   })
 
   it('sends a voice note as ptt audio', async () => {

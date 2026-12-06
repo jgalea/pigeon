@@ -1,3 +1,4 @@
+import { inspectVideo, type VideoInfo, type VideoInspector } from './videoThumb.js'
 import type { SessionManager } from './sessionManager.js'
 import type { HistoryStore } from '../db/historyStore.js'
 import type { MediaService } from './mediaService.js'
@@ -27,6 +28,7 @@ export class MessageService {
     private history: HistoryStore,
     private media: MediaService,
     private guard: SendGuard,
+    private inspect: VideoInspector = inspectVideo,
   ) {}
 
   private requireSocket(session: string) {
@@ -84,8 +86,18 @@ export class MessageService {
         return { text: msg.text ?? '' }
       case 'image':
         return { image: await this.media.resolveOutgoing(msg.media!), caption: msg.caption }
-      case 'video':
-        return { video: await this.media.resolveOutgoing(msg.media!), caption: msg.caption }
+      case 'video': {
+        const video = await this.media.resolveOutgoing(msg.media!)
+        const info = await this.inspect(video).catch((): VideoInfo => ({}))
+        return {
+          video,
+          caption: msg.caption,
+          mimetype: msg.media!.mimetype ?? 'video/mp4',
+          gifPlayback: false,
+          ...(info.thumbnail ? { jpegThumbnail: info.thumbnail } : {}),
+          ...(info.seconds ? { seconds: info.seconds } : {}),
+        }
+      }
       case 'file':
         return {
           document: await this.media.resolveOutgoing(msg.media!),
